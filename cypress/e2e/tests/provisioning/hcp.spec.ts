@@ -1,11 +1,16 @@
 import VirtualClusterDetailPagePo, { HCP_TAB, RELATED_TAB } from '../../po/virtual-cluster-detail.po';
-import { NOT_ALLOWED, openCreateForm } from '../../utils/provisioning';
+import CruK3kPo from '../../po/cru-k3k.po';
+import { HOST_CLUSTER, NOT_ALLOWED, openCreateForm } from '../../utils/provisioning';
 import {
-  loginAsAdmin, deleteResource, waitForResource, createVirtualClusterStub, K3K_MODE_ANNOTATION,
+  loginAsAdmin, deleteResource, waitForResource, createVirtualClusterStub, clusterIdByName, K3K_MODE_ANNOTATION,
   PARENT_CLUSTER_ANNOTATION, K3K_NAMESPACE_ANNOTATION
 } from '../../utils/rancher-api';
 
 const CLUSTER_NAMESPACE = 'fleet-default';
+// k3k.tlsSANs.ingressDnsNameRequired
+const INGRESS_DNS_REQUIRED = 'When using ingress exposure, at least one SAN must be a valid DNS name.';
+// k3k.tlsSANs.ingressHostInvalid
+const INGRESS_HOST_INVALID = 'When using ingress exposure, each SAN must be an IP address or a valid lowercase DNS name.';
 
 describe('HCP mode', () => {
   beforeEach(() => {
@@ -33,6 +38,39 @@ describe('HCP mode', () => {
       cy.contains('Number of Agent Pods').should('not.exist');
       cy.contains('Agent Pod Environment Variables').should('not.exist');
     });
+  });
+
+  it('requires that at least one SAN is a valid DNS name, and that all are valid DNS names or IPs, when exposed via ingress', { tags: ['@adminUser', '@standardUser'] }, () => {
+    const cruK3k = openCreateForm();
+
+    cruK3k.ensureNoPolicy();
+    cruK3k.modeOption('hcp').click();
+    cruK3k.expandSection('Networking');
+    cruK3k.expandSection('Direct API Server Exposure');
+    cruK3k.exposeOption('Ingress').click();
+
+    cruK3k.expandSection('Certificates');
+    cruK3k.sanError().should('contain', INGRESS_DNS_REQUIRED);
+    cruK3k.sanInput(0).type('10.0.0.5');
+    cruK3k.sanError().should('contain', INGRESS_DNS_REQUIRED);
+
+    cruK3k.addSanButton().click();
+    cruK3k.sanInput(1).type('vc.example.com');
+    cruK3k.sanError().should('not.exist');
+
+
+    cruK3k.addSanButton().click();
+    cruK3k.sanInput(2).type('VC_2.example.com');
+    cruK3k.sanError().should('contain', INGRESS_HOST_INVALID).and('contain', 'VC_2.example.com');
+    cruK3k.sanInput(2).clear().type('fd00::5');
+    cruK3k.sanError().should('not.exist');
+
+    cruK3k.sanInput(1).clear();
+    cruK3k.sanError().should('contain', INGRESS_DNS_REQUIRED);
+
+    // also verify that sans are NOT required with other exposure modes
+    cruK3k.exposeOption('Node Port').click();
+    cruK3k.sanError().should('not.exist');
   });
 
   /**
@@ -113,6 +151,95 @@ describe('HCP mode', () => {
     });
   });
 
+  // edit a stubbed k3k cluster
+  // the imported host cluster is mocked as host
+  describe('HCP edit form', { tags: ['@adminUser', '@standardUser'] }, () => {
+    const EDIT_NAMESPACE = 'k3k-hcpedit';
+
+    let clusterName = '';
+    let hostId = '';
+
+    function stubK3kCluster(spec: Record<string, any>) {
+      cy.intercept({ method: 'GET', pathname: `/k8s/clusters/${ hostId }/v1/k3k.io.clusters/${ EDIT_NAMESPACE }/${ clusterName }` }, {
+        body: {
+          id:       `${ EDIT_NAMESPACE }/${ clusterName }`,
+          type:     'k3k.io.cluster',
+          metadata: { name: clusterName, namespace: EDIT_NAMESPACE },
+          spec:     { mode: 'hcp', ...spec },
+          status:   { phase: 'Ready' },
+        }
+      });
+    }
+
+    function openExposure(): CruK3kPo {
+      const cruK3k = CruK3kPo.goToEdit(clusterName, CLUSTER_NAMESPACE);
+
+      cruK3k.expandSection('Networking');
+      cruK3k.expandSection('Direct API Server Exposure');
+
+      return cruK3k;
+    }
+
+    before(() => {
+      loginAsAdmin();
+
+      clusterIdByName(HOST_CLUSTER).then((id) => {
+        hostId = id;
+      });
+
+      cy.createE2EResourceName('vc-hcp-edit').then((name: string) => {
+        clusterName = name;
+
+        createVirtualClusterStub(name, CLUSTER_NAMESPACE, {
+          [K3K_MODE_ANNOTATION]:       'hcp',
+          [PARENT_CLUSTER_ANNOTATION]: hostId,
+          [K3K_NAMESPACE_ANNOTATION]:  EDIT_NAMESPACE,
+        });
+
+        waitForResource('v1', `provisioning.cattle.io.clusters/${ CLUSTER_NAMESPACE }`, name, (resp) => !!resp.body?.status?.clusterName)
+          .should('eq', true);
+      });
+    });
+
+    // k3k clusters may be created with spec.expose.ingress: {} - this is still exposed via ingress
+    it('selects ingress exposure when the ingress has no class name', () => {
+      stubK3kCluster({ tlsSANs: ['vc.example.com'], expose: { ingress: {} } });
+
+      const cruK3k = openExposure();
+
+      cruK3k.exposeOption('Ingress').should('have.class', 'radio-button-checked');
+      cruK3k.exposeOption('Not Exposed').should('not.have.class', 'radio-button-checked');
+      cruK3k.self().contains('Ingress Class Name').should('be.visible');
+    });
+
+    it('selects ingress exposure when the ingress has a class name', () => {
+      stubK3kCluster({ tlsSANs: ['vc.example.com'], expose: { ingress: { ingressClassName: 'nginx' } } });
+
+      openExposure().exposeOption('Ingress').should('have.class', 'radio-button-checked');
+    });
+
+    it('blocks saving an ingress exposed cluster with only IP SANs', () => {
+      stubK3kCluster({ tlsSANs: ['10.0.0.5'], expose: { ingress: {} } });
+
+      const cruK3k = openExposure();
+
+      cruK3k.expandSection('Certificates');
+      cruK3k.saveButton().should('be.disabled');
+      cruK3k.sanError().should('contain', INGRESS_DNS_REQUIRED);
+
+      cruK3k.addSanButton().click();
+      cruK3k.sanInput(1).type('vc.example.com');
+      cruK3k.sanError().should('not.exist');
+      cruK3k.saveButton().should('be.enabled');
+    });
+
+    after('clean up', () => {
+      if (clusterName) {
+        deleteResource('v1', `provisioning.cattle.io.clusters/${ CLUSTER_NAMESPACE }`, clusterName);
+      }
+    });
+  });
+
   /**
    * HcpDetailTab builds the registration command from five GETs against the host cluster.
    * The cluster points at a host that does not exist and each test stubs those responses,
@@ -159,7 +286,13 @@ describe('HCP mode', () => {
       service, k3kCluster = {}, nodes = [], pods = [], listStatus
     }: { service?: any, k3kCluster?: any, nodes?: any[], pods?: any[], listStatus?: number }) {
       const base = `/k8s/clusters/${ STUB_HOST }/v1`;
-      const reconciledCluster = { ...k3kCluster, status: { hostVersion: 'v1.33.1', ...k3kCluster.status } };
+
+      const reconciledCluster = {
+        ...k3kCluster,
+        status: {
+          hostVersion: 'v1.33.1', phase: 'Ready', ...k3kCluster.status
+        }
+      };
       const listResponse = (items: any[]) => (listStatus ? { statusCode: listStatus, body: { message: 'forbidden' } } : { body: { data: items } });
 
       cy.intercept({ method: 'GET', pathname: `${ base }/secrets/${ STUB_NAMESPACE }/k3k-${ clusterName }-token` }, { body: { data: { token: btoa(TOKEN) } } });
@@ -239,6 +372,27 @@ describe('HCP mode', () => {
       });
 
       expectServerUrl(`https://10.0.0.5:${ NODE_PORT }`);
+    });
+
+    it('waits for k3k to provide the server node address before generating the command', () => {
+      stubHostResources({
+        service:    nodePortService(),
+        k3kCluster: { spec: {}, status: { tlsSANs: ['10.0.0.5'] } },
+        nodes:      [node('node-a', '10.0.0.5')],
+        pods:       [pod('node-a', 'server')],
+      });
+
+      cy.intercept({
+        method: 'GET', pathname: `/k8s/clusters/${ STUB_HOST }/v1/k3k.io.clusters/${ STUB_NAMESPACE }/${ clusterName }`, times: 1
+      }, { body: { spec: {}, status: { hostVersion: 'v1.33.1', phase: 'Provisioning' } } });
+
+      detailPage.goTo(undefined, HCP_TAB);
+      detailPage.pendingMessage().should('be.visible');
+      detailPage.noServerAddressWarning().should('not.exist');
+
+      // wait for longer than POLL_INTERVAL from HcpDetailTab.vue
+      detailPage.registrationCommand({ timeout: 15000 }).should('contain', `K3S_URL=https://10.0.0.5:${ NODE_PORT }`);
+      detailPage.noServerAddressWarning().should('not.exist');
     });
 
     it('does not use a server node whose address is not in the certificate', () => {

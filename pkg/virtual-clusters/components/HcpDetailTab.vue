@@ -161,11 +161,16 @@ const installVersion = computed(() => {
 
 // k3k only makes the server reachable from outside the host cluster through an ingress, load balancer or node port
 // an ingress routes to a ClusterIP service, so the service type alone does not show that the server is exposed
-const isExposed = computed(() => serverService.value?.spec?.type !== 'ClusterIP' || !!k3kCluster.value?.spec?.expose?.ingress);
+// false until the service has loaded; retrying cannot make an internal only server reachable
+const isInternalOnly = computed(() => serverService.value?.spec?.type === 'ClusterIP' && !k3kCluster.value?.spec?.expose?.ingress);
 
-// the server is not exposed, or everything the command needs exists except an address the workers can reach
-const missingServerAddress = computed(() => (!!serverService.value && !isExposed.value) ||
-  (!!token.value && !!installVersion.value && !!serverService.value && !isLoadBalancer.value && !serverUrl.value));
+// k3k adds the server node addresses to status.tlsSANs some time after it creates the service and token,
+// so until the cluster is ready a missing address only means k3k is still provisioning it
+const isReady = computed(() => k3kCluster.value?.status?.phase === 'Ready');
+
+// the server is not exposed, or k3k is done and everything the command needs exists except an address the workers can reach
+const missingServerAddress = computed(() => isInternalOnly.value ||
+  (isReady.value && !!token.value && !!installVersion.value && !!serverService.value && !isLoadBalancer.value && !serverUrl.value));
 
 
 const editMode = _EDIT;
@@ -285,7 +290,7 @@ async function fetchAll() {
   tokenSecret.value = secret;
   serverService.value = service;
 
-  if (service && isExposed.value && !isLoadBalancer.value && !sanHost.value) {
+  if (service && !isInternalOnly.value && !isLoadBalancer.value && !sanHost.value) {
     await fetchServerNodes();
   }
 }
@@ -294,8 +299,9 @@ async function fetchAll() {
  * Users navigate directly from the create form to this tab so downstream resources may not exist yet.
  * We're in the Management product and the host cluster steve store isn't loaded (loadCluster),
  * so we are not listening to a websocket for resource updates, and we need to poll for them instead.
- * The interval doubles after each attempt. Polling stops when the command is complete, when the server
- * has no address workers can reach, or when the tab is unmounted.
+ * The interval doubles after each attempt, up to MAX_POLL_INTERVAL. Polling stops when the command is complete,
+ * when the server is not exposed, or when the tab is unmounted. A missing address alone does not stop polling,
+ * because k3k can still add one, e.g. the server node address in status.tlsSANs.
  */
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let pollInterval = POLL_INTERVAL;
@@ -320,7 +326,7 @@ async function poll() {
 
   loaded.value = true;
 
-  if (!unmounted && !baseCommand.value && !missingServerAddress.value) {
+  if (!unmounted && !baseCommand.value && !isInternalOnly.value) {
     pollTimer = setTimeout(poll, pollInterval);
     pollInterval = Math.min(pollInterval * 2, MAX_POLL_INTERVAL);
   }

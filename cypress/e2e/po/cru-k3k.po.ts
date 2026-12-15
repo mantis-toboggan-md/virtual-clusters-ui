@@ -9,7 +9,7 @@ export default class CruK3kPo extends PagePo {
     super('[data-testid="cluster-manager-virtual-cluster"]');
   }
 
-  // k3kProvisioner.ID (pkg/virtual-clusters/provisioner.ts)
+  // k3kProvisioner.ID
   static readonly SUB_TYPE = 'k3k';
 
   // k3k.policy.noneOption
@@ -17,6 +17,12 @@ export default class CruK3kPo extends PagePo {
 
   static goToCreate(clusterId = '_'): CruK3kPo {
     ClusterManagerCreatePagePo.goTo(clusterId, `type=${ CruK3kPo.SUB_TYPE }`);
+
+    return new CruK3kPo();
+  }
+
+  static goToEdit(name: string, namespace = 'fleet-default'): CruK3kPo {
+    PagePo.goTo(`/c/_/manager/provisioning.cattle.io.cluster/${ namespace }/${ name }?mode=edit`);
 
     return new CruK3kPo();
   }
@@ -132,6 +138,23 @@ export default class CruK3kPo extends PagePo {
 
   loadBalancerServerPortBanner(): Cypress.Chainable {
     return this.self().find('[data-testid="k3k-expose-lb-server-port-unsupported"]');
+  }
+
+  sanInput(index: number): Cypress.Chainable {
+    return this.section('Certificates').find('input').eq(index);
+  }
+
+  addSanButton(): Cypress.Chainable {
+    return this.section('Certificates').contains('button', 'Add alternative name');
+  }
+
+  // TlsSans adds one error banner for the whole array list instead of built-in per-row errors
+  sanError(): Cypress.Chainable {
+    return this.section('Certificates').find('[data-testid="k3k-tls-sans-error"]');
+  }
+
+  saveButton(): Cypress.Chainable {
+    return this.self().find('[data-testid="cluster-manager-virtual-cluster-save"]');
   }
 
   nodeSelectorTitle(): Cypress.Chainable {

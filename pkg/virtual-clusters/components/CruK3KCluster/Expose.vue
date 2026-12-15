@@ -42,7 +42,7 @@ const emit = defineEmits<{
 function initialExposeMode(): string {
   const { ingress, loadBalancer, nodePort } = props.expose;
 
-  if (ingress && ingress.ingressClassName) {
+  if (ingress) {
     return EXPOSE_MODES.INGRESS;
   } else if (loadBalancer) {
     return EXPOSE_MODES.LOAD_BALANCER;

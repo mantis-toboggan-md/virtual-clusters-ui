@@ -42,7 +42,9 @@ import NotAllowed from '../Sync/NotAllowed.vue';
 import PolicyAffinity from '../../edit/k3k.io.virtualclusterpolicy/PolicyAffinity.vue';
 import K3kVersionBanner from '../K3kVersionBanner.vue';
 
-import { MODES, isApiServerExposed, resetModeSpecificSync } from '../../utils/shared';
+import {
+  MODES, isApiServerExposed, resetModeSpecificSync, ingressHostSans, isValidIngressHost
+} from '../../utils/shared';
 import { fieldIsSupported, getK3kVersion, versionSupportsHcp } from '../../utils/k3kInstalled';
 
 import importConfigMapTemplate from '../../resources/import-configmap.json';
@@ -219,22 +221,6 @@ export default {
   },
 
   watch: {
-    'k3kCluster.spec.expose'(neu) {
-      if (neu.ingress) {
-        this.fvFormRuleSets.push({
-          path:       'spec.tlsSANs',
-          rules:      ['required'],
-          rootObject: this.k3kCluster
-        });
-      } else {
-        const tlsSANsRule = this.fvFormRuleSets.findIndex((r) => r.path === 'spec.tlsSANs');
-
-        if (tlsSANsRule >= 0) {
-          this.fvFormRuleSets.splice(tlsSANsRule, 1);
-        }
-      }
-    },
-
     clusterBadgeAbbreviation: {
       immediate: true,
       handler(neu) {
@@ -362,6 +348,12 @@ export default {
           rootObject: this,
           rules:      ['hcpExposed'],
         },
+        {
+          // ingressHostError evaluates the whole list instead of passing in an array to be evaluated per item
+          path:       'ingressHostError',
+          rootObject: this,
+          rules:      ['ingressHosts'],
+        },
       ],
       /**
        * store k3kCluster and provisioning cluster configuration immediately before saving/importing the cluster
@@ -391,8 +383,26 @@ export default {
         // hcp worker nodes run outside the host cluster, so they cannot reach a server that is only on its ClusterIP
         hcpExposed: (expose) => {
           return this.isHcpMode && !isApiServerExposed(expose) ? this.t('k3k.expose.hcpRequired') : null;
-        }
+        },
+        // the error is about the whole SAN list, so this reads ingressHostError rather than the value it is called with
+        ingressHosts: () => this.ingressHostError
       };
+    },
+
+    // the Ingress API rejects the whole ingress if any of its hosts is not a valid DNS name
+    // and at least one DNS name is required
+    ingressHostError() {
+      if (!this.k3kCluster.spec.expose?.ingress) {
+        return null;
+      }
+      const hosts = ingressHostSans(this.k3kCluster.spec.tlsSANs);
+      const invalid = hosts.filter((host) => !isValidIngressHost(host));
+
+      if (invalid.length) {
+        return this.t('k3k.tlsSANs.ingressHostInvalid', { sans: invalid.join(', ') });
+      }
+
+      return hosts.length ? null : this.t('k3k.tlsSANs.ingressDnsNameRequired');
     },
 
     policyForValidation() {
@@ -1084,7 +1094,7 @@ export default {
         :installed-version="k3kVersion"
         :rules="{
           expose: fvGetAndReportPathRules('k3kCluster.spec.expose'),
-          ...(k3kCluster.spec.expose?.ingress ? {tlsSANs: fvGetAndReportPathRules('spec.tlsSANs')} : {})
+          ...(k3kCluster.spec.expose?.ingress ? {tlsSANs: fvGetAndReportPathRules('ingressHostError')} : {})
         }"
         :mode="mode"
       />

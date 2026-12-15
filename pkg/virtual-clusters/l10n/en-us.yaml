@@ -253,6 +253,8 @@ k3k:
     label: TLS Subject Alternative Names
     placeholder: e.g. *.example.com
     addLabel: Add alternative name
+    ingressDnsNameRequired: When using ingress exposure, at least one SAN must be a valid DNS name.
+    ingressHostInvalid: 'When using ingress exposure, each SAN must be an IP address or a valid lowercase DNS name. Invalid SANs: {sans}'
   k3sVersion:
     label: K3s Version
     default: Same k8s version as host

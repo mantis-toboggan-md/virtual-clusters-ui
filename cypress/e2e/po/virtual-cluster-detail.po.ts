@@ -25,8 +25,8 @@ export default class VirtualClusterDetailPagePo extends ClusterManagerDetailPage
     return this.self().contains('Registration command');
   }
 
-  registrationCommand(): Cypress.Chainable {
-    return this.self().find('code.registration-command');
+  registrationCommand(options?: Partial<Cypress.Timeoutable>): Cypress.Chainable {
+    return this.self().find('code.registration-command', options);
   }
 
   noServerAddressWarning(): Cypress.Chainable {
